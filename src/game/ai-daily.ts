@@ -68,12 +68,14 @@ export function isRepeatPrompt(prompt: string, usedKeys: Iterable<string>): bool
     if (used === key) return true;
     const otherAngles = angleTokens(used);
     if (angles.size > 0 && otherAngles.size > 0) {
-      // Both prompts have angle words: a repeat shares at least one angle word covering
-      // most of the smaller prompt's angle ("nickname" matches "nickname"; "championship" doesn't match "mvp").
+      // Explicitly different leagues are different questions even when the award is the same.
+      if (hasConflictingContext(contextTokens(prompt), contextTokens(used))) continue;
+      // A repeat covers most of the smaller prompt's angle. One shared word out of a
+      // larger two-part question is not enough ("MVP + Finals MVP" vs "MVP + Defensive POY").
       let sharedAngles = 0;
       for (const t of angles) if (otherAngles.has(t)) sharedAngles++;
       const smallerAngle = Math.min(angles.size, otherAngles.size);
-      if (sharedAngles >= 1 && sharedAngles / smallerAngle >= 0.5) return true;
+      if (sharedAngles >= 1 && sharedAngles / smallerAngle >= 0.6) return true;
       continue;
     }
     // A prompt with no angle words (e.g. "Name an NBA player") falls back to full content-word overlap.
