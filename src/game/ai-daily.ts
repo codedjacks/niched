@@ -43,6 +43,16 @@ function angleTokens(prompt: string): Set<string> {
   return new Set([...promptTokens(prompt)].filter((w) => !STRUCTURAL_WORDS.has(w)).map(stem));
 }
 
+function contextTokens(prompt: string): Set<string> {
+  return new Set([...promptTokens(prompt)].filter((w) => CONTEXT_WORDS.has(w)).map(stem));
+}
+
+function hasConflictingContext(a: Set<string>, b: Set<string>): boolean {
+  if (a.size === 0 || b.size === 0) return false;
+  for (const token of a) if (b.has(token)) return false;
+  return true;
+}
+
 /**
  * True when `prompt` repeats an already-used prompt: either the exact normalized text,
  * or a rewording whose "angle" words are contained in the used prompt's angle words —

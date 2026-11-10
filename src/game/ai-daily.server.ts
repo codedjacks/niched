@@ -1,38 +1,17 @@
 import { createOpenAI } from "@ai-sdk/openai";
-import { streamText, Output } from "ai";
+import { streamText, Output, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
 import { ALL_QUESTIONS } from "./questions";
 import { normalize, TIER_ORDER } from "./scoring";
 import type { TierId } from "./types";
 import { SPORTS_DAILY_FROM, isRepeatPrompt, toQuestion, type WireQuestion } from "./ai-daily";
-import { CHALLENGES, challengePool, type ChallengeId } from "./challenges";
-import type { Question } from "./types";
+import { CHALLENGES, type ChallengeId } from "./challenges";
+import { createLovableAiGatewayRunIdFetch } from "./ai-gateway-run-id.server";
 
 /** "main" = Daily Challenge; otherwise a topic challenge with its own daily AI round. */
 export type Track = "main" | ChallengeId;
 
 const CATEGORIES = [...new Set(ALL_QUESTIONS.map((q) => q.category))];
-
-/** Few-shot samples from the hand-curated bank so generated rounds match its style and answer quality. */
-function examples(count = 8, bank: Question[] = ALL_QUESTIONS): string {
-  const step = Math.max(1, Math.floor(bank.length / count));
-  const out: string[] = [];
-  for (let i = 0; i < bank.length && out.length < count; i += step) {
-    const q = bank[i]!;
-    const byTier = new Map<TierId, string[]>();
-    const seen = new Set<string>();
-    for (const { display, tier } of q.answers.values()) {
-      if (seen.has(display)) continue;
-      seen.add(display);
-      const list = byTier.get(tier) ?? [];
-      if (list.length < 3) list.push(display);
-      byTier.set(tier, list);
-    }
-    const tiers = TIER_ORDER.filter((t) => byTier.has(t)).map((t) => `${t}: ${byTier.get(t)!.join(", ")}`).join(" | ");
-    out.push(`- [${q.category}] ${q.prompt} → ${tiers}`);
-  }
-  return out.join("\n");
-}
 
 const schema = z.object({
   questions: z.array(z.object({
@@ -114,7 +93,8 @@ export async function getOrCreateAiDaily(day: string, track: Track = "main"): Pr
   const db = await admin();
   const r = await rounds(track, day);
   const now = new Date().toISOString();
-  const lease = new Date(Date.now() + 3 * 60_000).toISOString();
+  // A killed worker must not block players for minutes; the next poll can recover after 75 seconds.
+  const lease = new Date(Date.now() + 75_000).toISOString();
 
   const row = await r.get();
   if (row && row.locked_until > now) {
