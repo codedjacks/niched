@@ -204,46 +204,59 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
   const usedKeys = [...used];
   const aiKeys = (past ?? []).map((r) => r.prompt_key as string);
   const picked: WireQuestion[] = [];
-  // One small batch normally finishes a round. A second, right-sized batch handles filtered candidates.
-  for (let attempt = 0; attempt < 2 && picked.length < 7; attempt++) {
-    const batchSize = attempt === 0 ? 8 : Math.min(8, 7 - picked.length + 1);
-    const briefs = topicId === "sports" ? sportsBriefs(day, attempt, batchSize) : "";
-    const result = streamText({
-      model: provider.responses(apiKey ? "openai/gpt-6-astra" : "gpt-5-mini"),
-      maxRetries: 0,
-      output: Output.object({ schema }),
-      instructions:
-        "You write questions for Niched, a trivia game where players name ONE thing in a category and score more for valid answers that are less common. " +
-        `Write exactly ${batchSize} open-ended 'Name a…' prompts. Make them INTERESTING and specific, never bland category lists such as naming any team or quarterback. ` +
-        (topic ? `EVERY prompt must be about ${topic.name} (categories: ${topic.categories.join(", ")}). ` : "Mix categories across food, science, geography, history, music, movies/TV, sports, gaming, brands, nature, literature. ") +
-        (briefs ? "Follow each numbered creative brief once, in the given order and sport/league. The briefs are broad directions, not wording to copy. " : "Vary sub-topics and angles so no two prompts feel alike. ") +
-        "QUALITY RULES: Each prompt must have at least 25 clearly correct answers and be quick to understand in one read. Avoid trick wording, 'that starts with…', narrow date ranges, or anything needing research. " +
-        "Every answer must be REAL and verifiable; omit anything uncertain, borderline or debatable. " +
-        "Each prompt must be unambiguous and clearly different from every past prompt supplied below, not a rewording or a mere league swap of the same past prompt. " +
-        "For each prompt give 24-30 answers using the most common name, with aliases (alternate spellings, abbreviations, short names). Tier by how often typical players would say it: " +
-        "pencil = the obvious top few, paperclip = very common, notebook = common, backpack = less common, goldstar = rare but still recognisable, valedictorian = obscure yet clearly correct and famous within its field. Include several of each tier.",
-      messages: [{
-        role: "user",
-        content: `Date: ${day}\nKnown categories: ${(topic ? topic.categories : CATEGORIES).join(", ")}\n\n${briefs ? `Creative briefs:\n${briefs}\n\n` : ""}Past prompts — exclusions only, do not copy or combine them:\n${usedKeys.slice(-400).join("\n")}`,
-      }],
-      providerOptions: {
-        openai: {
-          store: false,
-          forceReasoning: true,
-          reasoningEffort: "low",
-          reasoningSummary: "auto",
-          include: ["reasoning.encrypted_content"],
-        },
-      },
+
+  /** Each wave has at most four concurrent small calls, below the worker's six-connection limit. */
+  async function requestWave(attempt: number, sizes: number[]): Promise<z.infer<typeof schema>["questions"]> {
+    const total = sizes.reduce((sum, size) => sum + size, 0);
+    const allBriefs = topicId === "sports" ? sportsBriefs(day, attempt, total) : Array<string>(total).fill("");
+    let offset = 0;
+    const batches = sizes.map((batchSize) => {
+      const briefs = allBriefs.slice(offset, offset + batchSize);
+      offset += batchSize;
+      return { batchSize, briefs };
     });
-    let out: z.infer<typeof schema>;
-    try {
-      out = await result.output;
-    } catch (error) {
-      if (error instanceof NoObjectGeneratedError) throw new Error("AI returned an invalid question format", { cause: error });
-      throw error;
-    }
-    for (const q of out.questions) {
+    const results = await Promise.all(batches.map(async ({ batchSize, briefs }) => {
+      const briefText = briefs.filter(Boolean).map((brief, i) => `${i + 1}. ${brief}`).join("\n");
+      const result = streamText({
+        model: provider.responses(apiKey ? "openai/gpt-6-astra" : "gpt-5-mini"),
+        maxRetries: 0,
+        output: Output.object({ schema }),
+        instructions:
+          "You write questions for Niched, a trivia game where players name ONE thing in a category and score more for valid answers that are less common. " +
+          `Write exactly ${batchSize} open-ended 'Name a…' prompts. Make them INTERESTING and specific, never bland category lists such as naming any team or quarterback. ` +
+          (topic ? `EVERY prompt must be about ${topic.name} (categories: ${topic.categories.join(", ")}). ` : "Mix categories across food, science, geography, history, music, movies/TV, sports, gaming, brands, nature, literature. ") +
+          (briefText ? "Follow each numbered creative brief once, in the given order and sport/league. The briefs are broad directions, not wording to copy. " : "Vary sub-topics and angles so no two prompts feel alike. ") +
+          "QUALITY RULES: Keep every prompt under 150 characters. It must have at least 25 clearly correct answers and be quick to understand in one read. Avoid trick wording, 'that starts with…', narrow date ranges, or anything needing research. " +
+          "Every answer must be REAL and verifiable; omit anything uncertain, borderline or debatable. " +
+          "Each prompt must be unambiguous and clearly different from every past prompt supplied below, not a rewording in the same sport or league. " +
+          "For each prompt give 24-30 answers using the most common name, with aliases (alternate spellings, abbreviations, short names). Tier by how often typical players would say it: " +
+          "pencil = the obvious top few, paperclip = very common, notebook = common, backpack = less common, goldstar = rare but still recognisable, valedictorian = obscure yet clearly correct and famous within its field. Include several of each tier.",
+        messages: [{
+          role: "user",
+          content: `Date: ${day}\nKnown categories: ${(topic ? topic.categories : CATEGORIES).join(", ")}\n\n${briefText ? `Creative briefs:\n${briefText}\n\n` : ""}Past prompts — exclusions only, do not copy or combine them:\n${usedKeys.slice(-400).join("\n")}`,
+        }],
+        providerOptions: {
+          openai: {
+            store: false,
+            forceReasoning: true,
+            reasoningEffort: "low",
+            reasoningSummary: "auto",
+            include: ["reasoning.encrypted_content"],
+          },
+        },
+      });
+      try {
+        return (await result.output).questions;
+      } catch (error) {
+        if (error instanceof NoObjectGeneratedError) throw new Error("AI returned an invalid question format", { cause: error });
+        throw error;
+      }
+    }));
+    return results.flat();
+  }
+
+  function accept(candidates: z.infer<typeof schema>["questions"]) {
+    for (const q of candidates) {
       const key = normalize(q.prompt);
       if (!key || q.answers.length < 20 || bundledKeys.has(key) || isRepeatPrompt(q.prompt, aiKeys)) continue;
       usedKeys.push(key);
@@ -251,11 +264,19 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
       picked.push({
         id: track === "main" ? `ai-${day}-${picked.length}` : `ai-${track}-${day}-${picked.length}`,
         category: q.category.trim().slice(0, 40),
-        prompt: q.prompt.trim().slice(0, 160),
+        prompt: cleanPrompt(q.prompt),
         answers: q.answers.slice(0, 45).map((a) => ({ name: a.name.trim(), tier: a.tier, aliases: a.aliases.slice(0, 6) })),
       });
       if (picked.length === 7) break;
     }
+  }
+
+  // Ten candidates in parallel mini-batches leave room for filtered repeats without a long serial call.
+  accept(await requestWave(0, [3, 3, 2, 2]));
+  if (picked.length < 7) {
+    // One-question follow-ups are also parallel and capped at four calls.
+    const followUps = Math.min(4, 8 - picked.length);
+    accept(await requestWave(1, Array<number>(followUps).fill(1)));
   }
   if (picked.length !== 7) throw new Error(`Only ${picked.length} usable questions`);
   return picked;
