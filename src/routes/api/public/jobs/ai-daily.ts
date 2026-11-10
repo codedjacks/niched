@@ -14,8 +14,9 @@ export const Route = createFileRoute("/api/public/jobs/ai-daily")({
         const { getOrCreateAiDaily } = await import("@/game/ai-daily.server");
         const days = [...new Set([0, 1].map((n) => dateKey(new Date(Date.now() + n * 86_400_000))))].filter(usesAiDaily);
         const out: Record<string, string> = {};
-        // Sequential, at most two rounds per run; DB lease prevents overlap with player requests.
-        for (const d of days) out[d] = (await getOrCreateAiDaily(d)).status;
+        // At most two bounded rounds per run; parallel batches keep the scheduled request short.
+        const statuses = await Promise.all(days.map(async (d) => [d, (await getOrCreateAiDaily(d)).status] as const));
+        for (const [d, status] of statuses) out[d] = status;
         // Also pre-generate today's and tomorrow's non-repeating mini-game puzzles.
         const { GENERATORS, getOrCreatePuzzle } = await import("@/game/puzzles.server");
         const puzzles: Record<string, boolean> = {};

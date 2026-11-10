@@ -24,9 +24,15 @@ export function promptTokens(prompt: string): Set<string> {
 
 /** Structural sports words that recur in almost every prompt; they don't define a question's angle. */
 const STRUCTURAL_WORDS = new Set([
-  "nba", "nfl", "mlb", "nhl", "player", "players", "team", "teams", "athlete", "athletes", "season", "seasons",
+  "nba", "nfl", "mlb", "nhl", "wnba", "player", "players", "team", "teams", "athlete", "athletes", "season", "seasons",
   "game", "games", "won", "win", "wins", "league", "leagues", "sport", "sports", "pro", "professional", "college",
-  "coach", "coaches", "champion", "champions",
+  "coach", "coaches", "champion", "champions", "famous", "known", "widely", "multiple",
+]);
+
+/** Explicit league/sport context keeps the same achievement in different sports distinct. */
+const CONTEXT_WORDS = new Set([
+  "nba", "nfl", "mlb", "nhl", "wnba", "ncaa", "soccer", "tennis", "golf", "olympic", "olympics",
+  "fifa", "ufc", "nascar", "rugby", "cricket", "boxing", "basketball", "football", "baseball", "hockey",
 ]);
 
 /** Light plural stripping so "medals" and "medal" compare equal. */
