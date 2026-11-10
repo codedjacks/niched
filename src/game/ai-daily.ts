@@ -24,9 +24,15 @@ export function promptTokens(prompt: string): Set<string> {
 
 /** Structural sports words that recur in almost every prompt; they don't define a question's angle. */
 const STRUCTURAL_WORDS = new Set([
-  "nba", "nfl", "mlb", "nhl", "player", "players", "team", "teams", "athlete", "athletes", "season", "seasons",
+  "nba", "nfl", "mlb", "nhl", "wnba", "player", "players", "team", "teams", "athlete", "athletes", "season", "seasons",
   "game", "games", "won", "win", "wins", "league", "leagues", "sport", "sports", "pro", "professional", "college",
-  "coach", "coaches", "champion", "champions",
+  "coach", "coaches", "champion", "champions", "famous", "known", "widely", "multiple",
+]);
+
+/** Explicit league/sport context keeps the same achievement in different sports distinct. */
+const CONTEXT_WORDS = new Set([
+  "nba", "nfl", "mlb", "nhl", "wnba", "ncaa", "soccer", "tennis", "golf", "olympic", "olympics",
+  "fifa", "ufc", "nascar", "rugby", "cricket", "boxing", "basketball", "football", "baseball", "hockey",
 ]);
 
 /** Light plural stripping so "medals" and "medal" compare equal. */
@@ -35,6 +41,16 @@ const stem = (w: string) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : 
 /** The words that define what a question is actually about (structural words removed). */
 function angleTokens(prompt: string): Set<string> {
   return new Set([...promptTokens(prompt)].filter((w) => !STRUCTURAL_WORDS.has(w)).map(stem));
+}
+
+function contextTokens(prompt: string): Set<string> {
+  return new Set([...promptTokens(prompt)].filter((w) => CONTEXT_WORDS.has(w)).map(stem));
+}
+
+function hasConflictingContext(a: Set<string>, b: Set<string>): boolean {
+  if (a.size === 0 || b.size === 0) return false;
+  for (const token of a) if (b.has(token)) return false;
+  return true;
 }
 
 /**
@@ -52,12 +68,14 @@ export function isRepeatPrompt(prompt: string, usedKeys: Iterable<string>): bool
     if (used === key) return true;
     const otherAngles = angleTokens(used);
     if (angles.size > 0 && otherAngles.size > 0) {
-      // Both prompts have angle words: a repeat shares at least one angle word covering
-      // most of the smaller prompt's angle ("nickname" matches "nickname"; "championship" doesn't match "mvp").
+      // Explicitly different leagues are different questions even when the award is the same.
+      if (hasConflictingContext(contextTokens(prompt), contextTokens(used))) continue;
+      // A repeat covers most of the smaller prompt's angle. One shared word out of a
+      // larger two-part question is not enough ("MVP + Finals MVP" vs "MVP + Defensive POY").
       let sharedAngles = 0;
       for (const t of angles) if (otherAngles.has(t)) sharedAngles++;
       const smallerAngle = Math.min(angles.size, otherAngles.size);
-      if (sharedAngles >= 1 && sharedAngles / smallerAngle >= 0.5) return true;
+      if (sharedAngles >= 1 && sharedAngles / smallerAngle >= 0.6) return true;
       continue;
     }
     // A prompt with no angle words (e.g. "Name an NBA player") falls back to full content-word overlap.

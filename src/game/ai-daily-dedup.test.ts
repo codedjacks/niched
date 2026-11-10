@@ -65,6 +65,27 @@ describe("isRepeatPrompt", () => {
       isRepeatPrompt("Name a famous sports trade", used("Name an MLB player involved in a famous trade")),
     ).toBe(true);
   });
+
+  it("allows the same achievement in explicitly different leagues", () => {
+    expect(
+      isRepeatPrompt("Name an NFL player who has won MVP", used("Name an NBA player who has won MVP")),
+    ).toBe(false);
+  });
+
+  it("does not reject different same-league questions that share only one angle word", () => {
+    expect(
+      isRepeatPrompt(
+        "Name an NBA player who has won MVP and Defensive Player of the Year",
+        used("Name an NBA player who has won MVP and Finals MVP"),
+      ),
+    ).toBe(false);
+  });
+
+  it("still rejects a same-league rewording", () => {
+    expect(
+      isRepeatPrompt("Name an NBA player famous for his nickname", used("Name an NBA player widely known by a nickname")),
+    ).toBe(true);
+  });
 });
 
 describe("promptTokens", () => {

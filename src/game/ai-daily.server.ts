@@ -1,38 +1,17 @@
 import { createOpenAI } from "@ai-sdk/openai";
-import { streamText, Output } from "ai";
+import { streamText, Output, NoObjectGeneratedError } from "ai";
 import { z } from "zod";
 import { ALL_QUESTIONS } from "./questions";
 import { normalize, TIER_ORDER } from "./scoring";
 import type { TierId } from "./types";
 import { SPORTS_DAILY_FROM, isRepeatPrompt, toQuestion, type WireQuestion } from "./ai-daily";
-import { CHALLENGES, challengePool, type ChallengeId } from "./challenges";
-import type { Question } from "./types";
+import { CHALLENGES, type ChallengeId } from "./challenges";
+import { createLovableAiGatewayRunIdFetch } from "./ai-gateway-run-id.server";
 
 /** "main" = Daily Challenge; otherwise a topic challenge with its own daily AI round. */
 export type Track = "main" | ChallengeId;
 
 const CATEGORIES = [...new Set(ALL_QUESTIONS.map((q) => q.category))];
-
-/** Few-shot samples from the hand-curated bank so generated rounds match its style and answer quality. */
-function examples(count = 8, bank: Question[] = ALL_QUESTIONS): string {
-  const step = Math.max(1, Math.floor(bank.length / count));
-  const out: string[] = [];
-  for (let i = 0; i < bank.length && out.length < count; i += step) {
-    const q = bank[i]!;
-    const byTier = new Map<TierId, string[]>();
-    const seen = new Set<string>();
-    for (const { display, tier } of q.answers.values()) {
-      if (seen.has(display)) continue;
-      seen.add(display);
-      const list = byTier.get(tier) ?? [];
-      if (list.length < 3) list.push(display);
-      byTier.set(tier, list);
-    }
-    const tiers = TIER_ORDER.filter((t) => byTier.has(t)).map((t) => `${t}: ${byTier.get(t)!.join(", ")}`).join(" | ");
-    out.push(`- [${q.category}] ${q.prompt} → ${tiers}`);
-  }
-  return out.join("\n");
-}
 
 const schema = z.object({
   questions: z.array(z.object({
@@ -89,6 +68,12 @@ export async function aiDailyQuestions(day: string) {
   return w ? w.map(toQuestion) : [];
 }
 
+/** Cheap scheduler check: generate at most one missing round per invocation. */
+export async function hasReadyAiDaily(day: string, track: Track = "main"): Promise<boolean> {
+  if (selfHosted()) return (await upstream(day, track)).status === "ready";
+  return !!(await loadReady(day, track));
+}
+
 type RoundRow = { status: string; locked_until: string; error: string | null };
 async function rounds(track: Track, D: string) {
   const db = await admin();
@@ -114,7 +99,8 @@ export async function getOrCreateAiDaily(day: string, track: Track = "main"): Pr
   const db = await admin();
   const r = await rounds(track, day);
   const now = new Date().toISOString();
-  const lease = new Date(Date.now() + 3 * 60_000).toISOString();
+  // A killed worker must not block players for minutes; the next poll can recover after 75 seconds.
+  const lease = new Date(Date.now() + 75_000).toISOString();
 
   const row = await r.get();
   if (row && row.locked_until > now) {
@@ -140,6 +126,64 @@ export async function getOrCreateAiDaily(day: string, track: Track = "main"): Pr
   }
 }
 
+const BIG_LEAGUE_ANGLES = [
+  "major awards and close voting races",
+  "championship rosters and forgotten contributors",
+  "draft steals, unexpected busts and late-round success",
+  "franchise relocations and former identities",
+  "record-setting seasons and unusual statistical achievements",
+  "iconic nicknames and the stories behind them",
+  "famous trades and players who changed teams",
+  "rivalries, playoff series and decisive moments",
+  "coaches, coordinators and championship staffs",
+  "jersey numbers and the players who made them famous",
+  "athletes who excelled in more than one role or sport",
+  "venues, championship hosts and memorable home fields",
+];
+
+const OTHER_SPORT_BRIEFS = [
+  "NHL — awards, championships, franchises, nicknames or record-setting players",
+  "international soccer — captains, tournaments, transfers, clubs or national teams",
+  "tennis — major champions, rankings, rivalries or unusual achievements",
+  "golf — major venues, champions, scoring records or memorable duels",
+  "Olympics — multiple medals, host cities, national teams or breakthrough champions",
+  "college sports — championship programs, coaches, rivalries or future pros",
+  "women's sports — leagues, international champions, records or pioneering athletes",
+  "combat sports — title reigns, nicknames, weight classes or famous trilogies",
+  "motorsport — constructors, circuits, championships or driver achievements",
+  "rugby or cricket — World Cups, international sides, venues or star players",
+  "track and field — world records, Olympic events or dominant specialists",
+  "sports across eras — athletes who crossed leagues, countries or professional sports",
+];
+
+function hashText(value: string): number {
+  let hash = 0;
+  for (let i = 0; i < value.length; i++) hash = (hash * 31 + value.charCodeAt(i)) >>> 0;
+  return hash;
+}
+
+function rotated<T>(items: T[], seed: number): T[] {
+  const start = seed % items.length;
+  return [...items.slice(start), ...items.slice(0, start)];
+}
+
+/** Rotating broad briefs create variety without suggesting exact prompts for the model to copy. */
+function sportsBriefs(day: string, attempt: number, count: number): string[] {
+  const seed = hashText(`${day}:${attempt}`);
+  const otherCount = attempt === 0 ? 2 : Math.max(1, Math.round(count * 2 / 7));
+  const other = rotated(OTHER_SPORT_BRIEFS, seed >>> 3).slice(0, otherCount);
+  const angles = rotated(BIG_LEAGUE_ANGLES, seed);
+  const leagues = rotated(["NBA", "NFL", "MLB"], seed >>> 7);
+  const big = Array.from({ length: count - otherCount }, (_, i) => `${leagues[i % leagues.length]} — ${angles[i]}`);
+  return [...other, ...big];
+}
+
+function cleanPrompt(prompt: string): string {
+  const clean = prompt.trim().replace(/\s+/g, " ");
+  if (clean.length <= 180) return clean;
+  return `${clean.slice(0, 177).replace(/\s+\S*$/, "")}…`;
+}
+
 async function generate(day: string, track: Track): Promise<WireQuestion[]> {
   // From SPORTS_DAILY_FROM the main Daily Challenge is sports-only too.
   const topicId: ChallengeId | null = track === "main" ? (day >= SPORTS_DAILY_FROM ? "sports" : null) : track;
@@ -149,53 +193,96 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
   if (!apiKey && !openaiKey) throw new Error("No AI key (LOVABLE_API_KEY or OPENAI_API_KEY)");
   const db = await admin();
   const { data: past } = await db.from("ai_questions").select("prompt_key").limit(5000);
-  // Bundled bank: exact-match dedup (practice and daily may share topics). Past AI prompts: strict similarity
-  // dedup so a daily question never comes back, even reworded.
+  // Bundled bank: exact-match dedup. Past AI prompts: context-aware similarity dedup.
   const bundledKeys = new Set(ALL_QUESTIONS.map((q) => normalize(q.prompt)));
   const used = new Set([...bundledKeys, ...(past ?? []).map((r) => r.prompt_key)]);
 
-  // Lovable gateway when hosted on Lovable; the user's own OpenAI key when self-hosted (e.g. Cloudflare).
+  // Lovable gateway when hosted on Lovable; the user's own OpenAI key when self-hosted.
+  const runIdFetch = apiKey ? createLovableAiGatewayRunIdFetch() : null;
   const provider = apiKey
-    ? createOpenAI({ baseURL: "https://ai.gateway.lovable.dev/v1", apiKey, headers: { "Lovable-API-Key": apiKey, "X-Lovable-AIG-SDK": "vercel-ai-sdk" } })
+    ? createOpenAI({
+        baseURL: "https://ai.gateway.lovable.dev/v1",
+        apiKey,
+        headers: { "Lovable-API-Key": apiKey, "X-Lovable-AIG-SDK": "vercel-ai-sdk" },
+        fetch: runIdFetch!.fetch,
+      })
     : createOpenAI({ apiKey: openaiKey ?? "" });
   const usedKeys = [...used];
   const aiKeys = (past ?? []).map((r) => r.prompt_key as string);
   const picked: WireQuestion[] = [];
-  // Many candidates legitimately overlap the bundled bank and get rejected, so generate in batches until 7 fresh ones survive.
-  for (let attempt = 0; attempt < 3 && picked.length < 7; attempt++) {
-    const result = streamText({
-      model: provider.responses(apiKey ? "openai/gpt-6-astra" : "gpt-5-mini"),
-      maxRetries: 0,
-      output: Output.object({ schema }),
-      system:
-        "You write questions for Niched, a trivia game where players name ONE thing in a category and score more for valid answers that are less common. " +
-        "Write exactly 12 open-ended 'Name a…' prompts. Make them INTERESTING, not basic: skip bland categories like 'Name an NBA team', 'Name an NFL quarterback' or 'Name a sport'. Instead give each prompt a fun, specific angle a fan would enjoy thinking about — e.g. 'Name a player who won MVP and a title in the same season', 'Name an MLB player known by a nickname', 'Name an NFL team that has moved cities', 'Name a famous sports trade', 'Name an athlete who played two pro sports', 'Name a No. 1 overall draft pick'. Use the EXAMPLES only for format. " +
-        (topic ? `EVERY prompt must be about ${topic.name} (categories: ${topic.categories.join(", ")}); vary sub-topics and angles (awards, nicknames, records, eras, draft, trades, venues, rivalries, college, numbers, coaches) so no two prompts feel alike. ` : "Mix categories across food, science, geography, history, music, movies/TV, sports, gaming, brands, nature, literature. ") +
-        (topicId === "sports" ? "PRIORITISE the NBA, NFL and MLB: about 5 of the 7 kept prompts (write ~8 of the 12) should be about those three leagues, spread across all three. The rest cover other sports (soccer, NHL, tennis, golf, Olympics, etc.). ORDER the list so that the FIRST 2 prompts are about other sports (not NBA/NFL/MLB), then the NBA/NFL/MLB prompts. " : "") +
-        "QUALITY RULES: Each prompt must still have at least 30 clearly correct answers so everyone can score something, and be quick to understand in one read. Avoid trick wording, 'that starts with…', narrow date ranges, or anything needing research. " +
-        "Every answer must be a REAL, verifiable thing — no invented items, no borderline or debatable members. If unsure an answer is correct, leave it out. " +
-        "Each prompt must be unambiguous, factual and clearly different from every prompt in the 'already used' list (not a rewording). " +
-        "For each prompt give 30-45 answers using the most common name, with aliases (alternate spellings, abbreviations, short names). Tier by how often typical players would say it: " +
-        "pencil = the obvious top few, paperclip = very common, notebook = common, backpack = less common, goldstar = rare but still recognisable, valedictorian = obscure yet clearly correct and famous within its field. Include several of each tier.",
-      prompt: `Date: ${day}\nKnown categories: ${(topic ? topic.categories : CATEGORIES).join(", ")}\n\nEXAMPLES of the quality and style to match:\n${examples(8, topicId ? challengePool(topicId) : ALL_QUESTIONS)}\n\nAlready used prompts (normalized):\n${[...usedKeys].slice(-400).join("\n")}`,
-      providerOptions: { openai: { store: false, forceReasoning: true, reasoningEffort: "low" } },
+
+  /** Each wave has at most six concurrent small calls, matching the worker's connection limit. */
+  async function requestWave(attempt: number, sizes: number[]): Promise<z.infer<typeof schema>["questions"]> {
+    const total = sizes.reduce((sum, size) => sum + size, 0);
+    const allBriefs = topicId === "sports" ? sportsBriefs(day, attempt, total) : Array<string>(total).fill("");
+    let offset = 0;
+    const batches = sizes.map((batchSize) => {
+      const briefs = allBriefs.slice(offset, offset + batchSize);
+      offset += batchSize;
+      return { batchSize, briefs };
     });
-    const out = await result.output;
-    for (const q of out.questions) {
+    const results = await Promise.all(batches.map(async ({ batchSize, briefs }) => {
+      const briefText = briefs.filter(Boolean).map((brief, i) => `${i + 1}. ${brief}`).join("\n");
+      const result = streamText({
+        model: provider.responses(apiKey ? "openai/gpt-6-astra" : "gpt-5-mini"),
+        maxRetries: 0,
+        output: Output.object({ schema }),
+        instructions:
+          "You write questions for Niched, a trivia game where players name ONE thing in a category and score more for valid answers that are less common. " +
+          `Write exactly ${batchSize} open-ended 'Name a…' prompts. Make them INTERESTING and specific, never bland category lists such as naming any team or quarterback. ` +
+          (topic ? `EVERY prompt must be about ${topic.name} (categories: ${topic.categories.join(", ")}). ` : "Mix categories across food, science, geography, history, music, movies/TV, sports, gaming, brands, nature, literature. ") +
+          (briefText ? "Follow each numbered creative brief once, in the given order and sport/league. The briefs are broad directions, not wording to copy. " : "Vary sub-topics and angles so no two prompts feel alike. ") +
+          "QUALITY RULES: Keep every prompt under 150 characters. It must have at least 20 clearly correct answers and be quick to understand in one read. Avoid trick wording, 'that starts with…', narrow date ranges, or anything needing research. " +
+          "Every answer must be REAL and verifiable; omit anything uncertain, borderline or debatable. " +
+          "Each prompt must be unambiguous and clearly different from every past prompt supplied below, not a rewording in the same sport or league. " +
+          "For each prompt give 20-24 answers using the most common name, with aliases (alternate spellings, abbreviations, short names). Tier by how often typical players would say it: " +
+          "pencil = the obvious top few, paperclip = very common, notebook = common, backpack = less common, goldstar = rare but still recognisable, valedictorian = obscure yet clearly correct and famous within its field. Include several of each tier.",
+        messages: [{
+          role: "user",
+          content: `Date: ${day}\nKnown categories: ${(topic ? topic.categories : CATEGORIES).join(", ")}\n\n${briefText ? `Creative briefs:\n${briefText}\n\n` : ""}Past prompts — exclusions only, do not copy or combine them:\n${usedKeys.slice(-400).join("\n")}`,
+        }],
+        providerOptions: {
+          openai: {
+            store: false,
+            forceReasoning: true,
+            reasoningEffort: "low",
+            reasoningSummary: "auto",
+            include: ["reasoning.encrypted_content"],
+          },
+        },
+      });
+      try {
+        return (await result.output).questions;
+      } catch (error) {
+        if (error instanceof NoObjectGeneratedError) throw new Error("AI returned an invalid question format", { cause: error });
+        throw error;
+      }
+    }));
+    return results.flat();
+  }
+
+  function accept(candidates: z.infer<typeof schema>["questions"]) {
+    for (const q of candidates) {
       const key = normalize(q.prompt);
-      // Reject exact repeats of any past or bundled prompt, and reworded repeats of past daily prompts,
-      // so a daily question never comes back.
-      if (!key || q.answers.length < 15 || bundledKeys.has(key) || isRepeatPrompt(q.prompt, aiKeys)) continue;
+      if (!key || q.answers.length < 20 || bundledKeys.has(key) || isRepeatPrompt(q.prompt, aiKeys)) continue;
       usedKeys.push(key);
       aiKeys.push(key);
       picked.push({
         id: track === "main" ? `ai-${day}-${picked.length}` : `ai-${track}-${day}-${picked.length}`,
         category: q.category.trim().slice(0, 40),
-        prompt: q.prompt.trim().slice(0, 160),
-        answers: q.answers.slice(0, 60).map((a) => ({ name: a.name.trim(), tier: a.tier, aliases: a.aliases.slice(0, 6) })),
+        prompt: cleanPrompt(q.prompt),
+        answers: q.answers.slice(0, 45).map((a) => ({ name: a.name.trim(), tier: a.tier, aliases: a.aliases.slice(0, 6) })),
       });
       if (picked.length === 7) break;
     }
+  }
+
+  // Twelve candidates in six mini-batches leave room for filtered repeats without a long serial call.
+  accept(await requestWave(0, [2, 2, 2, 2, 2, 2]));
+  if (picked.length < 7) {
+    // One-question follow-ups are also parallel and capped at four calls.
+    const followUps = Math.min(4, 8 - picked.length);
+    accept(await requestWave(1, Array<number>(followUps).fill(1)));
   }
   if (picked.length !== 7) throw new Error(`Only ${picked.length} usable questions`);
   return picked;

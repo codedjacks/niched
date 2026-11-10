@@ -11,11 +11,15 @@ export const Route = createFileRoute("/api/public/jobs/ai-daily")({
       POST: async ({ request }) => {
         const authFailure = await authenticateCronRequest(request);
         if (authFailure) return authFailure;
-        const { getOrCreateAiDaily } = await import("@/game/ai-daily.server");
+        const { getOrCreateAiDaily, hasReadyAiDaily } = await import("@/game/ai-daily.server");
         const days = [...new Set([0, 1].map((n) => dateKey(new Date(Date.now() + n * 86_400_000))))].filter(usesAiDaily);
         const out: Record<string, string> = {};
-        // Sequential, at most two rounds per run; DB lease prevents overlap with player requests.
-        for (const d of days) out[d] = (await getOrCreateAiDaily(d)).status;
+        // Generate at most one missing round: each round uses the six-connection AI budget.
+        for (const d of days) {
+          if (await hasReadyAiDaily(d)) { out[d] = "ready"; continue; }
+          out[d] = (await getOrCreateAiDaily(d)).status;
+          break;
+        }
         // Also pre-generate today's and tomorrow's non-repeating mini-game puzzles.
         const { GENERATORS, getOrCreatePuzzle } = await import("@/game/puzzles.server");
         const puzzles: Record<string, boolean> = {};
