@@ -162,14 +162,20 @@ function rotated<T>(items: T[], seed: number): T[] {
 }
 
 /** Rotating broad briefs create variety without suggesting exact prompts for the model to copy. */
-function sportsBriefs(day: string, attempt: number, count: number): string {
+function sportsBriefs(day: string, attempt: number, count: number): string[] {
   const seed = hashText(`${day}:${attempt}`);
   const otherCount = attempt === 0 ? 2 : Math.max(1, Math.round(count * 2 / 7));
   const other = rotated(OTHER_SPORT_BRIEFS, seed >>> 3).slice(0, otherCount);
   const angles = rotated(BIG_LEAGUE_ANGLES, seed);
   const leagues = rotated(["NBA", "NFL", "MLB"], seed >>> 7);
   const big = Array.from({ length: count - otherCount }, (_, i) => `${leagues[i % leagues.length]} — ${angles[i]}`);
-  return [...other, ...big].map((brief, i) => `${i + 1}. ${brief}`).join("\n");
+  return [...other, ...big];
+}
+
+function cleanPrompt(prompt: string): string {
+  const clean = prompt.trim().replace(/\s+/g, " ");
+  if (clean.length <= 180) return clean;
+  return `${clean.slice(0, 177).replace(/\s+\S*$/, "")}…`;
 }
 
 async function generate(day: string, track: Track): Promise<WireQuestion[]> {
