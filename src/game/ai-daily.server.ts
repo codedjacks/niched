@@ -68,6 +68,12 @@ export async function aiDailyQuestions(day: string) {
   return w ? w.map(toQuestion) : [];
 }
 
+/** Cheap scheduler check: generate at most one missing round per invocation. */
+export async function hasReadyAiDaily(day: string, track: Track = "main"): Promise<boolean> {
+  if (selfHosted()) return (await upstream(day, track)).status === "ready";
+  return !!(await loadReady(day, track));
+}
+
 type RoundRow = { status: string; locked_until: string; error: string | null };
 async function rounds(track: Track, D: string) {
   const db = await admin();
@@ -205,7 +211,7 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
   const aiKeys = (past ?? []).map((r) => r.prompt_key as string);
   const picked: WireQuestion[] = [];
 
-  /** Each wave has at most four concurrent small calls, below the worker's six-connection limit. */
+  /** Each wave has at most six concurrent small calls, matching the worker's connection limit. */
   async function requestWave(attempt: number, sizes: number[]): Promise<z.infer<typeof schema>["questions"]> {
     const total = sizes.reduce((sum, size) => sum + size, 0);
     const allBriefs = topicId === "sports" ? sportsBriefs(day, attempt, total) : Array<string>(total).fill("");
