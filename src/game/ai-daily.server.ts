@@ -232,10 +232,10 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
           `Write exactly ${batchSize} open-ended 'Name a…' prompts. Make them INTERESTING and specific, never bland category lists such as naming any team or quarterback. ` +
           (topic ? `EVERY prompt must be about ${topic.name} (categories: ${topic.categories.join(", ")}). ` : "Mix categories across food, science, geography, history, music, movies/TV, sports, gaming, brands, nature, literature. ") +
           (briefText ? "Follow each numbered creative brief once, in the given order and sport/league. The briefs are broad directions, not wording to copy. " : "Vary sub-topics and angles so no two prompts feel alike. ") +
-          "QUALITY RULES: Keep every prompt under 150 characters. It must have at least 25 clearly correct answers and be quick to understand in one read. Avoid trick wording, 'that starts with…', narrow date ranges, or anything needing research. " +
+          "QUALITY RULES: Keep every prompt under 150 characters. It must have at least 20 clearly correct answers and be quick to understand in one read. Avoid trick wording, 'that starts with…', narrow date ranges, or anything needing research. " +
           "Every answer must be REAL and verifiable; omit anything uncertain, borderline or debatable. " +
           "Each prompt must be unambiguous and clearly different from every past prompt supplied below, not a rewording in the same sport or league. " +
-          "For each prompt give 24-30 answers using the most common name, with aliases (alternate spellings, abbreviations, short names). Tier by how often typical players would say it: " +
+          "For each prompt give 20-24 answers using the most common name, with aliases (alternate spellings, abbreviations, short names). Tier by how often typical players would say it: " +
           "pencil = the obvious top few, paperclip = very common, notebook = common, backpack = less common, goldstar = rare but still recognisable, valedictorian = obscure yet clearly correct and famous within its field. Include several of each tier.",
         messages: [{
           role: "user",
@@ -277,8 +277,8 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
     }
   }
 
-  // Ten candidates in parallel mini-batches leave room for filtered repeats without a long serial call.
-  accept(await requestWave(0, [3, 3, 2, 2]));
+  // Twelve candidates in six mini-batches leave room for filtered repeats without a long serial call.
+  accept(await requestWave(0, [2, 2, 2, 2, 2, 2]));
   if (picked.length < 7) {
     // One-question follow-ups are also parallel and capped at four calls.
     const followUps = Math.min(4, 8 - picked.length);
