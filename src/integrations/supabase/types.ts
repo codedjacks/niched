@@ -22,6 +22,7 @@ export type Database = {
           locked_until: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           day: string
@@ -40,7 +41,7 @@ export type Database = {
       }
       ai_questions: {
         Row: {
-          answers: Json
+          answers: NonNullable<Json>
           category: string
           created_at: string
           day: string
@@ -50,8 +51,9 @@ export type Database = {
           prompt_key: string
           track: string
         }
+        ComputedFields: never
         Insert: {
-          answers: Json
+          answers: NonNullable<Json>
           category: string
           created_at?: string
           day: string
@@ -62,7 +64,7 @@ export type Database = {
           track?: string
         }
         Update: {
-          answers?: Json
+          answers?: NonNullable<Json>
           category?: string
           created_at?: string
           day?: string
@@ -83,6 +85,7 @@ export type Database = {
           status: string
           topic: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           day: string
@@ -107,6 +110,7 @@ export type Database = {
           count: number
           question_id: string
         }
+        ComputedFields: never
         Insert: {
           answer_key: string
           count?: number
@@ -125,15 +129,16 @@ export type Database = {
           day: string
           game: string
           id: number
-          puzzle: Json
+          puzzle: NonNullable<Json>
           puzzle_key: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           day: string
           game: string
           id?: number
-          puzzle: Json
+          puzzle: NonNullable<Json>
           puzzle_key: string
         }
         Update: {
@@ -141,7 +146,7 @@ export type Database = {
           day?: string
           game?: string
           id?: number
-          puzzle?: Json
+          puzzle?: NonNullable<Json>
           puzzle_key?: string
         }
         Relationships: []
@@ -156,6 +161,7 @@ export type Database = {
           score: number
           tiers: string[]
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           day: string
@@ -187,6 +193,7 @@ export type Database = {
           tier: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           display?: string | null
@@ -235,6 +242,7 @@ export type Database = {
           starts_at: string | null
           status: string
         }
+        ComputedFields: never
         Insert: {
           code: string
           created_at?: string
@@ -284,6 +292,7 @@ export type Database = {
           jersey_number: string | null
           tagline: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           card_color?: string
@@ -310,7 +319,7 @@ export type Database = {
       }
       ranked_scores: {
         Row: {
-          answers: Json
+          answers: NonNullable<Json>
           created_at: string
           day: string
           id: string
@@ -318,8 +327,9 @@ export type Database = {
           tiers: string[]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
-          answers?: Json
+          answers?: NonNullable<Json>
           created_at?: string
           day: string
           id?: string
@@ -328,7 +338,7 @@ export type Database = {
           user_id: string
         }
         Update: {
-          answers?: Json
+          answers?: NonNullable<Json>
           created_at?: string
           day?: string
           id?: string
@@ -355,6 +365,7 @@ export type Database = {
           tier: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           answer_key: string
           created_at?: string
@@ -376,15 +387,16 @@ export type Database = {
       sports_fact_sources: {
         Row: {
           id: string
-          payload: Json
+          payload: NonNullable<Json>
           payload_hash: string
           provider: string
           retrieved_at: string
           url: string
         }
+        ComputedFields: never
         Insert: {
           id: string
-          payload: Json
+          payload: NonNullable<Json>
           payload_hash: string
           provider: string
           retrieved_at: string
@@ -392,7 +404,7 @@ export type Database = {
         }
         Update: {
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           payload_hash?: string
           provider?: string
           retrieved_at?: string
@@ -413,6 +425,7 @@ export type Database = {
           value: number
           verified_at: string
         }
+        ComputedFields: never
         Insert: {
           id: string
           league: string
@@ -454,6 +467,7 @@ export type Database = {
           league: string
           query_key: string
         }
+        ComputedFields: never
         Insert: {
           espn_id?: string | null
           fetched_at?: string
@@ -472,7 +486,7 @@ export type Database = {
         Row: {
           awards: string[]
           birth_place: string | null
-          career: Json
+          career: NonNullable<Json>
           draft: string | null
           espn_id: string
           fetched_at: string
@@ -480,13 +494,14 @@ export type Database = {
           name: string
           name_key: string
           position: string | null
-          seasons: Json
+          seasons: NonNullable<Json>
           teams: string[]
         }
+        ComputedFields: never
         Insert: {
           awards?: string[]
           birth_place?: string | null
-          career?: Json
+          career?: NonNullable<Json>
           draft?: string | null
           espn_id: string
           fetched_at?: string
@@ -494,13 +509,13 @@ export type Database = {
           name: string
           name_key: string
           position?: string | null
-          seasons?: Json
+          seasons?: NonNullable<Json>
           teams?: string[]
         }
         Update: {
           awards?: string[]
           birth_place?: string | null
-          career?: Json
+          career?: NonNullable<Json>
           draft?: string | null
           espn_id?: string
           fetched_at?: string
@@ -508,7 +523,7 @@ export type Database = {
           name?: string
           name_key?: string
           position?: string | null
-          seasons?: Json
+          seasons?: NonNullable<Json>
           teams?: string[]
         }
         Relationships: []
@@ -529,6 +544,7 @@ export type Database = {
           venue_name: string | null
           verified_at: string
         }
+        ComputedFields: never
         Insert: {
           city?: string | null
           id: string
