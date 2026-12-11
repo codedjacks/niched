@@ -31,11 +31,16 @@ async function admin() {
 
 export type DailyStatus = { status: "ready"; questions: WireQuestion[] } | { status: "generating" } | { status: "failed"; error: string };
 
-async function loadReady(day: string, track: Track = "main"): Promise<WireQuestion[] | null> {
+async function loadSaved(day: string, track: Track = "main"): Promise<WireQuestion[]> {
   const db = await admin();
-  const { data } = await db.from("ai_questions").select("id, category, prompt, answers").eq("day", day).eq("track", track).order("position");
-  if (!data || data.length !== 7) return null;
-  return data.map((r) => ({ id: r.id, category: r.category, prompt: r.prompt, answers: r.answers as unknown as WireQuestion["answers"] }));
+  const { data, error } = await db.from("ai_questions").select("id, category, prompt, answers").eq("day", day).eq("track", track).order("position").limit(7);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((r) => ({ id: r.id, category: r.category, prompt: r.prompt, answers: r.answers as unknown as WireQuestion["answers"] }));
+}
+
+async function loadReady(day: string, track: Track = "main"): Promise<WireQuestion[] | null> {
+  const saved = await loadSaved(day, track);
+  return saved.length === 7 ? saved : null;
 }
 
 /** Self-hosted copies (e.g. Cloudflare) lack the database admin key; they read rounds from the Lovable-hosted game instead. */
@@ -99,8 +104,9 @@ export async function getOrCreateAiDaily(day: string, track: Track = "main"): Pr
   const db = await admin();
   const r = await rounds(track, day);
   const now = new Date().toISOString();
-  // A killed worker must not block players for minutes; the next poll can recover after 75 seconds.
-  const lease = new Date(Date.now() + 75_000).toISOString();
+  // Keep a live writer exclusive even when a provider takes longer than one minute.
+  // Successful partial batches release this lease immediately for the next poll.
+  const lease = new Date(Date.now() + 300_000).toISOString();
 
   const row = await r.get();
   if (row && row.locked_until > now) {
@@ -111,11 +117,19 @@ export async function getOrCreateAiDaily(day: string, track: Track = "main"): Pr
   } else if (!(await r.takeExpired({ status: "generating", locked_until: lease, error: null }, now))) return { status: "generating" };
 
   try {
-    const questions = await generate(day, track);
-    const { error } = await db.from("ai_questions").insert(questions.map((q, i) => ({
-      id: q.id, day, track, position: i, category: q.category, prompt: q.prompt, prompt_key: normalize(q.prompt), answers: q.answers as never,
-    })));
-    if (error) throw new Error(error.message);
+    const saved = await loadSaved(day, track);
+    const questions = await generate(day, track, saved);
+    const additions = questions.slice(saved.length);
+    if (additions.length) {
+      const { error } = await db.from("ai_questions").insert(additions.map((q, i) => ({
+        id: q.id, day, track, position: saved.length + i, category: q.category, prompt: q.prompt, prompt_key: normalize(q.prompt), answers: q.answers as never,
+      })));
+      if (error) throw new Error(error.message);
+    }
+    if (questions.length < 7) {
+      await r.set({ status: "generating", error: null, locked_until: new Date(0).toISOString() });
+      return { status: "generating" };
+    }
     await r.set({ status: "ready", error: null });
     return { status: "ready", questions };
   } catch (e) {
@@ -184,7 +198,7 @@ function cleanPrompt(prompt: string): string {
   return `${clean.slice(0, 177).replace(/\s+\S*$/, "")}…`;
 }
 
-async function generate(day: string, track: Track): Promise<WireQuestion[]> {
+async function generate(day: string, track: Track, saved: WireQuestion[]): Promise<WireQuestion[]> {
   // From SPORTS_DAILY_FROM the main Daily Challenge is sports-only too.
   const topicId: ChallengeId | null = track === "main" ? (day >= SPORTS_DAILY_FROM ? "sports" : null) : track;
   const topic = topicId ? CHALLENGES[topicId] : null;
@@ -192,7 +206,13 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
   const openaiKey = process.env["OPENAI_API_KEY"];
   if (!apiKey && !openaiKey) throw new Error("No AI key (LOVABLE_API_KEY or OPENAI_API_KEY)");
   const db = await admin();
-  const { data: past } = await db.from("ai_questions").select("prompt_key").limit(5000);
+  const past: { prompt_key: string }[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await db.from("ai_questions").select("prompt_key").order("id").range(offset, offset + 999);
+    if (error) throw new Error(error.message);
+    past.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
   // Bundled bank: exact-match dedup. Past AI prompts: context-aware similarity dedup.
   const bundledKeys = new Set(ALL_QUESTIONS.map((q) => normalize(q.prompt)));
   const used = new Set([...bundledKeys, ...(past ?? []).map((r) => r.prompt_key)]);
@@ -209,7 +229,7 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
     : createOpenAI({ apiKey: openaiKey ?? "" });
   const usedKeys = [...used];
   const aiKeys = (past ?? []).map((r) => r.prompt_key as string);
-  const picked: WireQuestion[] = [];
+  const picked: WireQuestion[] = [...saved];
 
   /** Each wave has at most six concurrent small calls, matching the worker's connection limit. */
   async function requestWave(attempt: number, sizes: number[]): Promise<z.infer<typeof schema>["questions"]> {
@@ -277,13 +297,10 @@ async function generate(day: string, track: Track): Promise<WireQuestion[]> {
     }
   }
 
-  // Twelve candidates in six mini-batches leave room for filtered repeats without a long serial call.
-  accept(await requestWave(0, [2, 2, 2, 2, 2, 2]));
-  if (picked.length < 7) {
-    // One-question follow-ups are also parallel and capped at four calls.
-    const followUps = Math.min(4, 8 - picked.length);
-    accept(await requestWave(1, Array<number>(followUps).fill(1)));
-  }
-  if (picked.length !== 7) throw new Error(`Only ${picked.length} usable questions`);
+  // One bounded wave per invocation. Never discard six good questions just because
+  // the seventh candidate was a repeat: save them and fill the gap on the next poll.
+  const missing = 7 - saved.length;
+  const sizes = saved.length === 0 ? [2, 2, 2, 2, 2, 2] : Array<number>(Math.min(6, missing * 2)).fill(1);
+  accept(await requestWave(past.length + saved.length, sizes));
   return picked;
 }

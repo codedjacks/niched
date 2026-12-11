@@ -21,5 +21,6 @@
 - [x] Verify retrying a checker failure and accepting unlisted answers in live challenges
 - [x] AI writes the Daily Challenge automatically (no manual bank edits)
 - [x] Create three gameplay-led TikToks with casual voiceover and NICHED.SITE endings
-- [ ] Fix daily AI batching, duplicate detection, and stalled-round recovery
-- [ ] Regenerate and play through today's Daily Challenge
+- [x] Fix daily AI batching, duplicate detection, and stalled-round recovery
+- [x] Regenerate and play through today's Daily Challenge
+- [x] Preserve partial daily rounds and verify recovery when fewer than seven candidates pass validation
